@@ -1,0 +1,42 @@
+# Ambiente local del laboratorio.
+#   docker compose up -d db                           -> solo PostgreSQL
+#   docker compose --profile completo up -d --build   -> PostgreSQL + API en contenedor
+services:
+  db:
+    image: postgres:16
+    container_name: lab-min-postgres
+    environment:
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: lab
+      POSTGRES_DB: tareas
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lab -d tareas"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    profiles: ["completo"]
+    build: ./api
+    container_name: lab-min-api
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PORT: 3000
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: lab
+      DB_PASSWORD: lab
+      DB_NAME: tareas
+      DB_SSL: "false"
+      CORS_ORIGIN: http://localhost:4200
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata:
