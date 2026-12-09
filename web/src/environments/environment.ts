@@ -1,4 +1,4 @@
 export const environment = {
   production: true,
-  apiUrl: 'https://REEMPLAZAR-POR-URL-DE-LA-API.azurecontainerapps.io',
+  apiUrl: 'https://ca-api-pruebas.livelyfield-5c962358.centralus.azurecontainerapps.io',
 };
