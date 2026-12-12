@@ -1,0 +1,95 @@
+name: API - verificar y desplegar
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'api/**'
+      - '.github/workflows/api.yml'
+  workflow_dispatch:          # permite lanzarlo a mano desde GitHub
+
+permissions:
+  id-token: write             # necesario para la credencial federada (OIDC)
+  contents: read
+
+env:
+  RG: rg-lab-pruebas
+  ACR: acrlabpruebasja
+  APP: ca-api-pruebas
+  JOB: caj-migraciones-pruebas
+  IMAGE: acrlabpruebasja.azurecr.io/tareas-api
+
+jobs:
+  verificar:
+    name: Compilar la API
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  desplegar:
+    name: Desplegar en pruebas
+    needs: verificar
+    runs-on: ubuntu-latest
+    environment: pruebas      # aquí GitHub pide tu aprobación
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Iniciar sesión en Azure (sin contraseñas)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Construir y subir la imagen
+        run: |
+          TAG=${GITHUB_SHA::7}
+          echo "TAG=$TAG" >> $GITHUB_ENV
+          az acr login --name $ACR
+          docker build -t $IMAGE:$TAG ./api
+          docker push $IMAGE:$TAG
+
+      - name: Preparar Azure CLI
+        run: az extension add --name containerapp --upgrade --only-show-errors
+
+      - name: Correr las migraciones
+        run: |
+          az containerapp job update -g $RG -n $JOB --image $IMAGE:$TAG -o none
+          EXEC=$(az containerapp job start -g $RG -n $JOB --query name -o tsv)
+          echo "Ejecución: $EXEC"
+          for i in $(seq 1 60); do
+            STATUS=$(az containerapp job execution show -g $RG -n $JOB --job-execution-name $EXEC --query properties.status -o tsv)
+            echo "Estado: $STATUS"
+            if [ "$STATUS" = "Succeeded" ]; then exit 0; fi
+            if [ "$STATUS" = "Failed" ]; then
+              az containerapp job logs show -g $RG -n $JOB --container $JOB --execution $EXEC || true
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "La migración no terminó en 10 minutos"; exit 1
+
+      - name: Actualizar la API
+        run: |
+          az containerapp update -g $RG -n $APP --image $IMAGE:$TAG --set-env-vars APP_VERSION=$TAG -o none
+
+      - name: Comprobar /health
+        run: |
+          FQDN=$(az containerapp show -g $RG -n $APP --query properties.configuration.ingress.fqdn -o tsv)
+          for i in $(seq 1 12); do
+            RESP=$(curl -fsS https://$FQDN/health || true)
+            echo "$RESP"
+            if echo "$RESP" | grep -q "\"version\":\"$TAG\""; then echo "Despliegue correcto"; exit 0; fi
+            sleep 10
+          done
+          echo "La API no respondió con la versión nueva"; exit 1
