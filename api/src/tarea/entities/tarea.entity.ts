@@ -8,6 +8,9 @@ export class Tarea {
   @Column({ length: 200 })
   titulo!: string;
 
+    @Column({ default: false })
+  completada!: boolean;
+
   @CreateDateColumn({ name: 'creada_en', type: 'timestamptz' })
   creadaEn!: Date;
 }
